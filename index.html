@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>3D Endless Runner</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #242424;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+
+/* --- Webcam and Pose Controls Overlay --- */
+#webcam-container {
+	position: absolute;
+	top: 20px;
+	right: 20px;
+	width: 200px;
+	background: rgba(15, 23, 42, 0.85); /* Dark slate */
+	border: 2px solid #00f2fe;
+	box-shadow: 0 0 15px rgba(0, 242, 254, 0.3);
+	border-radius: 12px;
+	padding: 8px;
+	z-index: 99;
+	text-align: center;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+}
+
+#webcam-canvas {
+	width: 180px;
+	height: 135px;
+	background: #000;
+	border-radius: 8px;
+	transform: scaleX(-1); /* Mirror camera feed */
+}
+
+#countdown-overlay {
+	position: absolute;
+	top: 40px;
+	font-size: 28px;
+	font-weight: bold;
+	color: #ffd700;
+	text-shadow: 0 0 10px rgba(255, 215, 0, 0.8);
+	display: none;
+}
+
+#pose-label {
+	margin-top: 6px;
+	font-size: 13px;
+	font-weight: bold;
+	font-family: monospace;
+	color: #ff007f;
+	text-shadow: 0 0 5px rgba(255, 0, 127, 0.4);
+}
+
+#toggle-camera-btn {
+	margin-top: 8px;
+	background: linear-gradient(135deg, #00f2fe 0%, #0072ff 100%);
+	color: #0f172a;
+	border: none;
+	border-radius: 20px;
+	padding: 6px 12px;
+	font-size: 11px;
+	font-weight: bold;
+	cursor: pointer;
+	outline: none;
+	box-shadow: 0 0 8px rgba(0, 242, 254, 0.4);
+	transition: transform 0.2s;
+}
+
+#toggle-camera-btn:hover {
+	transform: scale(1.05);
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+		<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+		<!-- MediaPipe Pose CDNs -->
+		<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+		<script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+		<script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js" crossorigin="anonymous"></script>
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--true fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<!-- Camera Tracking HTML Overlay -->
+		<div id="webcam-container">
+			<video id="webcam-video" autoplay playsinline muted style="display: none;"></video>
+			<canvas id="webcam-canvas" width="320" height="240"></canvas>
+			<div id="countdown-overlay">READY</div>
+			<div id="pose-label">POSE: INACTIVE</div>
+			<button id="toggle-camera-btn">ENABLE CAMERA</button>
+		</div>
+
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":30209216,"index.wasm":39509339},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+
+		<!-- MediaPipe Pose Web Keystroke Translator -->
+		<script>
+(function() {
+	const videoElement = document.getElementById('webcam-video');
+	const canvasElement = document.getElementById('webcam-canvas');
+	const canvasCtx = canvasElement.getContext('2d');
+	const countdownOverlay = document.getElementById('countdown-overlay');
+	const poseLabel = document.getElementById('pose-label');
+	const toggleBtn = document.getElementById('toggle-camera-btn');
+
+	let camera = null;
+	let pose = null;
+	let isTracking = false;
+	let virtualLane = 1; // 0 = Left, 1 = Middle, 2 = Right
+
+	// Debounce frames to prevent flickering and maintain holds
+	let duckFrameCount = 0;
+	let neutralDuckFrameCount = 0;
+	let jumpFrameCount = 0;
+	let neutralJumpFrameCount = 0;
+
+	// Calibration states
+	let isCalibrated = false;
+	let isCalibrating = false;
+	let calibrationFrames = [];
+	let calibrationCountdown = 3;
+	let baselines = { shoulderY: 0.0, torsoHeight: 0.0, leanX: 0.0 };
+
+	// Input emulation state mapping
+	// In the new game, Space is used to jump, ArrowDown is used to duck, ArrowLeft/Right to swerve.
+	const keyMap = {
+		'LEFT': { key: 'ArrowLeft', code: 'ArrowLeft', keyCode: 37 },
+		'RIGHT': { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 },
+		'JUMP': { key: 'ArrowUp', code: 'ArrowUp', keyCode: 38 },
+		'DUCK': { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40 }
+	};
+	let currentPressedKey = null;
+
+	// Safe simulated keystroke dispatcher
+	function dispatchKeyEvent(type, keyInfo) {
+		const targetCanvas = document.getElementById('canvas');
+		const targets = [window, document, targetCanvas];
+		
+		targets.forEach(target => {
+			if (!target) return;
+			const ev = new KeyboardEvent(type, {
+				key: keyInfo.key,
+				code: keyInfo.code,
+				keyCode: keyInfo.keyCode,
+				which: keyInfo.keyCode,
+				bubbles: true,
+				cancelable: true
+			});
+			target.dispatchEvent(ev);
+		});
+	}
+
+	function triggerAction(action) {
+		if (currentPressedKey === action) return;
+		
+		// 1. Release previous key if active
+		if (currentPressedKey && keyMap[currentPressedKey]) {
+			dispatchKeyEvent('keyup', keyMap[currentPressedKey]);
+		}
+		
+		// 2. Press new key
+		currentPressedKey = action;
+		if (action && keyMap[action]) {
+			dispatchKeyEvent('keydown', keyMap[action]);
+			poseLabel.textContent = "POSE: " + action;
+			poseLabel.style.color = "#00ff87"; // Green active
+		} else {
+			poseLabel.textContent = "POSE: NEUTRAL";
+			poseLabel.style.color = "#ff007f"; // Pink neutral
+		}
+	}
+
+	function startCalibration() {
+		isCalibrated = false;
+		isCalibrating = true;
+		duckFrameCount = 0;
+		neutralDuckFrameCount = 0;
+		jumpFrameCount = 0;
+		neutralJumpFrameCount = 0;
+		calibrationFrames = [];
+		countdownOverlay.style.display = "block";
+		
+		let count = 3;
+		countdownOverlay.textContent = count;
+		
+		const interval = setInterval(() => {
+			count--;
+			if (count > 0) {
+				countdownOverlay.textContent = count;
+			} else if (count === 0) {
+				countdownOverlay.textContent = "GO!";
+			} else {
+				clearInterval(interval);
+				countdownOverlay.style.display = "none";
+				
+				// Calculate baseline averages
+				if (calibrationFrames.length > 0) {
+					let sumNoseX = 0, sumNoseY = 0, sumWidth = 0;
+					calibrationFrames.forEach(f => {
+						sumNoseX += f.noseX;
+						sumNoseY += f.noseY;
+						sumWidth += f.shoulderWidth;
+					});
+					baselines.noseX = sumNoseX / calibrationFrames.length;
+					baselines.noseY = sumNoseY / calibrationFrames.length;
+					baselines.shoulderWidth = sumWidth / calibrationFrames.length;
+					isCalibrated = true;
+				}
+				isCalibrating = false;
+			}
+		}, 1000);
+	}
+
+	function onResults(results) {
+		// Draw frame and landmarks in overlay canvas
+		canvasCtx.save();
+		canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+		canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+		
+		if (results.poseLandmarks) {
+			// Draw body skeleton lines
+			window.drawConnectors(canvasCtx, results.poseLandmarks, window.POSE_CONNECTIONS,
+								  {color: '#00f2fe', lineWidth: 2});
+			window.drawLandmarks(canvasCtx, results.poseLandmarks,
+								 {color: '#ff007f', lineWidth: 1, radius: 1.5});
+
+			const landmarks = results.poseLandmarks;
+			const leftShoulder = landmarks[11];
+			const rightShoulder = landmarks[12];
+			const leftWrist = landmarks[15];
+			const rightWrist = landmarks[16];
+			const leftHip = landmarks[23];
+			const rightHip = landmarks[24];
+
+			const shoulderMidX = (leftShoulder.x + rightShoulder.x) / 2;
+			const shoulderMidY = (leftShoulder.y + rightShoulder.y) / 2;
+			const hipMidX = (leftHip.x + rightHip.x) / 2;
+			const hipMidY = (leftHip.y + rightHip.y) / 2;
+
+			const torsoLean = shoulderMidX - hipMidX;
+			const torsoHeight = hipMidY - shoulderMidY;
+
+			if (isCalibrating) {
+				const nose = landmarks[0];
+				const shoulderWidth = Math.abs(rightShoulder.x - leftShoulder.x);
+				calibrationFrames.push({ 
+					noseX: nose.x,
+					noseY: nose.y,
+					shoulderWidth: shoulderWidth
+				});
+			} else if (isCalibrated) {
+				const nose = landmarks[0];
+				const shoulderWidth = Math.abs(rightShoulder.x - leftShoulder.x);
+				
+				// 1. Absolute Lane Switching (Based on head horizontal movement relative to baseline)
+				// Scale sensitivity based on shoulder width (distance to camera)
+				const leanThreshold = 0.28 * baselines.shoulderWidth; 
+				const leanDiff = nose.x - baselines.noseX;
+
+				let targetPoseLane = 1; // Middle
+				if (leanDiff > leanThreshold) {
+					targetPoseLane = 0; // Left (Mirrored camera)
+				} else if (leanDiff < -leanThreshold) {
+					targetPoseLane = 2; // Right (Mirrored camera)
+				}
+
+				// Sync virtual lane to user pose lane by dispatching key events
+				if (targetPoseLane < virtualLane) {
+					dispatchKeyEvent('keydown', keyMap['LEFT']);
+					setTimeout(() => { dispatchKeyEvent('keyup', keyMap['LEFT']); }, 50);
+					virtualLane--;
+				} else if (targetPoseLane > virtualLane) {
+					dispatchKeyEvent('keydown', keyMap['RIGHT']);
+					setTimeout(() => { dispatchKeyEvent('keyup', keyMap['RIGHT']); }, 50);
+					virtualLane++;
+				}
+
+				// Update UI HUD text based on current lane
+				if (virtualLane === 0) {
+					poseLabel.textContent = "LANE: LEFT";
+					poseLabel.style.color = "#00ff87";
+				} else if (virtualLane === 2) {
+					poseLabel.textContent = "LANE: RIGHT";
+					poseLabel.style.color = "#00ff87";
+				} else {
+					poseLabel.textContent = "LANE: MIDDLE";
+					poseLabel.style.color = "#ff007f";
+				}
+
+				// 2. Handle non-lane gestures (JUMP and DUCK) with smoothing/holds
+				let detectedAction = null; // Neutral
+
+				// JUMP detection: requires raising BOTH hands to shoulder level
+				const jumpThreshold = 0.02;
+				const isCurrentlyJumping = (leftWrist.y < (leftShoulder.y - jumpThreshold) && rightWrist.y < (rightShoulder.y - jumpThreshold));
+				if (isCurrentlyJumping) {
+					detectedAction = "JUMP";
+				}
+
+				// DUCK detection & debouncing
+				const crouchThreshold = 0.24 * baselines.shoulderWidth;
+				const isCurrentlyDucking = (nose.y > (baselines.noseY + crouchThreshold));
+				if (isCurrentlyDucking) {
+					duckFrameCount++;
+					neutralDuckFrameCount = 0;
+					if (duckFrameCount >= 2) {
+						detectedAction = "DUCK";
+					}
+				} else {
+					neutralDuckFrameCount++;
+					if (neutralDuckFrameCount >= 6) { // require 6 consecutive frames of neutral before releasing DUCK
+						duckFrameCount = 0;
+					} else {
+						if (currentPressedKey === "DUCK") {
+							detectedAction = "DUCK"; // Continue holding DUCK during brief noise
+						}
+					}
+				}
+
+				triggerAction(detectedAction);
+			}
+		} else {
+			triggerAction(null); // Return to neutral if body is lost
+		}
+		canvasCtx.restore();
+	}
+
+	async function initCamera() {
+		pose = new Pose({
+			locateFile: (file) => 'https://cdn.jsdelivr.net/npm/@mediapipe/pose/' + file
+		});
+
+		pose.setOptions({
+			modelComplexity: 0, // Lite model for maximum performance in browser
+			smoothLandmarks: true,
+			minDetectionConfidence: 0.6,
+			minTrackingConfidence: 0.6
+		});
+
+		pose.onResults(onResults);
+
+		try {
+			const stream = await navigator.mediaDevices.getUserMedia({
+				video: { width: 320, height: 240, facingMode: 'user' }
+			});
+			videoElement.srcObject = stream;
+			
+			camera = new Camera(videoElement, {
+				onFrame: async () => {
+					if (isTracking && videoElement.readyState === 4) {
+						await pose.send({ image: videoElement });
+					}
+				},
+				width: 320,
+				height: 240
+			});
+			
+			isTracking = true;
+			camera.start();
+			startCalibration();
+			toggleBtn.textContent = "DISABLE CAMERA";
+			poseLabel.textContent = "POSE: CALIBRATING";
+		} catch (err) {
+			alert("Webcam initialization failed: Ensure you grant camera permissions.");
+			console.error(err);
+			isTracking = false;
+		}
+	}
+
+	function stopCamera() {
+		isTracking = false;
+		isCalibrated = false;
+		triggerAction(null);
+		
+		if (camera) {
+			camera.stop();
+			camera = null;
+		}
+		if (videoElement.srcObject) {
+			videoElement.srcObject.getTracks().forEach(track => track.stop());
+			videoElement.srcObject = null;
+		}
+		
+		canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+		toggleBtn.textContent = "ENABLE CAMERA";
+		poseLabel.textContent = "POSE: INACTIVE";
+		poseLabel.style.color = "#ff007f";
+	}
+
+	toggleBtn.addEventListener('click', () => {
+		if (!isTracking) {
+			initCamera();
+		} else {
+			stopCamera();
+		}
+	});
+}());
+		</script>
+	</body>
+</html>
+
+
